@@ -10,6 +10,8 @@ const labels = {
   second_shift_x:"Second photo horizontal shift (px)", second_shift_y:"Second photo vertical shift (px)",
   red_floor:"Original red score cutoff", minimum_stain_pixels:"Minimum stain pixels",
   cell_px:"Film cell size (px)", rim_px:"Film rim width (px)", shadow_floor:"Collar light cutoff",
+  bright_floor:"Bright pale luminance floor", bright_ratio_floor:"Bright pale ratio floor",
+  ranking_mode:"Pale island ranking", listed_clusters:"Number of listed pale islands",
   descriptor:"Image cue", radius:"Sampling radius (px)", gain_limit:"Maximum channel gain",
   max_conflict:"Maximum luminance difference", delta_light:"Luminance change limit",
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
@@ -254,9 +256,14 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
-  const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  const choices = {
+    descriptor:["blue_trace","copper_tone","shade"],
+    model:["translation","rigid","affine"],
+    palette:Object.keys(palettes),
+    ranking_mode:[["count","More bright pale originals"],["ratio","Higher bright pale ratio"]],
+  };
+  const entry = choices[key] ? make("select") : make("input");
+  if (choices[key]) entry.append(...choices[key].map(value => option(Array.isArray(value) ? value[0] : value, Array.isArray(value) ? value[1] : value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -335,18 +342,31 @@ function configureControlPatches(example) {
 }
 
 function updateSavedPatchField() {
-  const active = operation() === "patch-repeat";
+  const active = operation() === "patch-repeat" || operation() === "light-compare";
   const field = element("saved-patch-field");
   field.hidden = !active;
   if (!active) return;
   const select = element("saved-patch");
   const previous = select.value;
-  const available = state.results.filter(item => item.operation === "film-patches" && item.report.guidance);
-  select.replaceChildren(option("", "Use the current outline"), ...available.map(item => {
-    const anchor = item.report.guidance.anchor;
-    return option(item.id, item.report.captures[0].name + " · native position " + anchor.join(", "));
-  }));
-  if (available.some(item => item.id === previous)) select.value = previous;
+  select.replaceChildren();
+  if (operation() === "patch-repeat") {
+    field.firstChild.textContent = "Saved contact patch ";
+    select.append(option("", "Use the current outline"));
+    const available = state.results.filter(item => item.operation === "film-patches" && item.report.guidance);
+    select.append(...available.map(item => {
+      const anchor = item.report.guidance.anchor;
+      return option(item.id, item.report.captures[0].name + " · native position " + anchor.join(", "));
+    }));
+  } else {
+    field.firstChild.textContent = "Saved pale island finding ";
+    select.append(option("", "Use the current outline"));
+    const available = state.results.filter(item => item.operation === "pale-islands" && item.report.guidance);
+    select.append(...available.map(item => {
+      const guide = item.report.guidance;
+      return option(item.id, item.report.captures[0].name + " · bright pale positions " + guide.bright_pale_pixels);
+    }));
+  }
+  if ([...select.options].some(item => item.value === previous)) select.value = previous;
 }
 
 function useSavedPatch(params) {
@@ -359,9 +379,14 @@ function useSavedPatch(params) {
   if (!source || !patch || patch.grid[0] !== current.height || patch.grid[1] !== current.width
       || Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005
       || source.measurement.orientation !== current.measurement.orientation) {
-    throw new Error("Choose a film repeat on the same grid, pixel spacing and orientation.");
+    throw new Error("Choose a saved finding on the same grid, pixel spacing and orientation.");
   }
-  params.film_patch = patch;
+  if (operation() === "light-compare") {
+    if (source.id !== current.id) throw new Error("Choose the original capture that recorded the saved pale island.");
+    params.pale_finding = patch;
+  } else {
+    params.film_patch = patch;
+  }
 }
 
 function inputForMeasurement(save) {
@@ -391,7 +416,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
     else if (tool.drawing !== "none") params.points = state.points;
   }
-  if (operation() === "patch-repeat") useSavedPatch(params);
+  if (operation() === "patch-repeat" || operation() === "light-compare") useSavedPatch(params);
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {

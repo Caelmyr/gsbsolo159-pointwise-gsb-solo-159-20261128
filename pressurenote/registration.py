@@ -6,6 +6,7 @@ from itertools import combinations
 import numpy as np
 
 from .colour import robust_location, luminance_from_frame
+from .pale import saved_pale_finding
 from .spatial import apply_transform, image_points, polygon_area, read_polygon, warp
 from .values import InputError, mapping, rounded, sequence, value_range
 
@@ -181,8 +182,18 @@ def registration_report(reference, moving, params):
 
 
 def paired_light(reference, moving, params):
+    pale_finding = saved_pale_finding(reference, params)
+    if pale_finding is not None:
+        params = dict(params)
+        params["model"] = "translation"
+        params["shift_x"] = 0
+        params["shift_y"] = 0
+        params["markers"] = None
     matrix, registration = fit_registration(reference, moving, params)
-    bounds, selected = read_polygon(params.get("points"), reference.shape)
+    if pale_finding is not None:
+        bounds, selected = pale_finding["outline"], pale_finding["selected"]
+    else:
+        bounds, selected = read_polygon(params.get("points"), reference.shape)
     sample0, valid0 = luminance_from_frame(reference)
     sample1, valid1 = luminance_from_frame(moving)
     reprojected, actual_support = warp(sample1, valid1, matrix, reference.shape)
@@ -200,7 +211,7 @@ def paired_light(reference, moving, params):
     median, spread = robust_location(delta[present]) if tested else (np.nan, np.nan)
     suitable = coverage >= required and tested >= 4
     message = "The compared samples meet the coverage threshold." if suitable else "Too few matching measured samples in the drawn area."
-    return {
+    report = {
         "title": "Paired image luminance",
         "statistics": {
             "median_difference": rounded(median),
@@ -218,10 +229,36 @@ def paired_light(reference, moving, params):
         "annotation": bounds.tolist(),
         "decision": {"usable": bool(suitable), "reason": message},
         "legend": "Positive difference means the registered second capture is brighter.",
-    }, {
+    }
+    arrays = {
         "main": delta, "support": present, "reference": sample0, "moving": reprojected,
         "selection": selected, "warm": warm, "cold": cold, "warp_support": actual_support,
     }
+    if pale_finding is not None:
+        bright = pale_finding["bright"]
+        confirmed = bright & valid0 & np.isfinite(reprojected) & (delta <= -threshold)
+        bright_present = bright & valid0 & np.isfinite(reprojected)
+        confirmation = {
+            "saved_pale_patch": pale_finding["patch"],
+            "saved_bright_pale_pixels": int(bright.sum()),
+            "paired_bright_pale_pixels": int(bright_present.sum()),
+            "darkened_bright_pale_pixels": int(confirmed.sum()),
+            "darkening_limit": rounded(-threshold, 5),
+            "zero_shift": bool(matrix[0, 2] == 0 and matrix[1, 2] == 0),
+            "confirmed": bool(confirmed.sum() > 0),
+        }
+        report["pale_confirmation"] = confirmation
+        report["statistics"].update({
+            "saved_bright_pale_pixels": confirmation["saved_bright_pale_pixels"],
+            "paired_bright_pale_pixels": confirmation["paired_bright_pale_pixels"],
+            "darkened_bright_pale_pixels": confirmation["darkened_bright_pale_pixels"],
+        })
+        report["legend"] = (
+            "A formerly bright pale point is confirmed darker only where the saved bright position is measured in "
+            "both captures and the repeat-minus-original difference is at most minus the luminance change limit."
+        )
+        arrays["pale_darkened"] = confirmed
+    return report, arrays
 
 
 def overlay_payload(reference, moving, params):

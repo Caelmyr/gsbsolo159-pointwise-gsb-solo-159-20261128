@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import colour, colour_change, cover, contours, inlets, lineaments, coupon, mosaic, patch_grid, native_check, objects, optical_quality, repeatfilm, quality, reflectance, registration, render, routes, scale, film, texture, transects
+from . import colour, colour_change, cover, contours, inlets, lineaments, coupon, mosaic, patch_grid, native_check, objects, optical_quality, pale, repeatfilm, quality, reflectance, registration, render, routes, scale, film, texture, transects
 from .store import hash_data, json_text
 from .values import InputError, mapping, record_id, sequence
 
@@ -50,7 +50,8 @@ TOOLS = OrderedDict([
     ("rim-contamination", Operation("Contact-film rim contamination", "Film stock", 1, 1, "polygon", coupon.edge_contamination,
                                      {"red_floor":.3,"rim_px":2}, "selection", "pixels")),
     ("pale-islands", Operation("Pale islands within a contact print", "Film stock", 1, 1, "polygon", coupon.pale_clusters,
-                                {"red_floor":.3,"edge_px":2,"minimum_pixels":4}, "selection", "pixels")),
+                                {"red_floor":.3,"edge_px":2,"minimum_pixels":4,"listed_clusters":2,
+                                 "bright_floor":.45,"bright_ratio_floor":.5,"ranking_mode":"count"}, "selection", "linear luma")),
     ("collar-shade", Operation("Film collar illumination", "Film stock", 1, 1, "polygon", coupon.collar_shade,
                                 {"rim_px":2,"shadow_floor":.28}, "selection", "relative light")),
     ("transect", Operation("Cross-boundary profile", "Inspection scan", 1, 1, "line", transects.transect,
