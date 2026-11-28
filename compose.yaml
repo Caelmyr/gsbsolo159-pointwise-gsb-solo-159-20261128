@@ -1,0 +1,15 @@
+name: pressurenote-162
+services:
+  workbench:
+    build: .
+    image: pressurenote-inspection:162
+    init: true
+    network_mode: bridge
+    ports:
+      - "127.0.0.1:${PRESSURENOTE_PORT:-8213}:8080"
+    environment:
+      PRESSURENOTE_DATA: /data
+    volumes:
+      - survey-evidence:/data
+volumes:
+  survey-evidence:
