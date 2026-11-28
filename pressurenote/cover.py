@@ -171,17 +171,68 @@ def area_ledger(frame, params):
     }, {"main": np.where(present, values["amber_cue"], np.nan), "support": present, "copper_tone": magenta_cue, "blue_trace": blue_trace_area, "selection": selected}
 
 
+def gap_rows(labelled, scale, bounds, listed):
+    """Describe listed gaps and their whole missed rows inside the drawn columns.
+
+    A whole missed row runs unmeasured from the leftmost to the rightmost drawn
+    column, so its unmeasured stretch always uses the full drawn column range.
+    """
+    left, top, right, bottom = bounds
+    rows = []
+    for patch in listed:
+        part = labelled == patch
+        whole = [
+            int(row) for row in range(top, bottom + 1)
+            if (labelled[row, left:right + 1] == patch).all()
+        ]
+        y, x = np.nonzero(part)
+        rows.append({
+            "patch": int(patch), "unmeasured_pixels": int(len(x)),
+            "area_mm2": rounded(area_mm2(len(x), scale), 5),
+            "whole_rows": len(whole),
+            "whole_row_columns": [left, right] if whole else None,
+            "whole_row_span": [whole[0], whole[-1]] if whole else None,
+            "bounds": [int(x.min()), int(y.min()), int(x.max()), int(y.max())],
+            "original_rows": whole,
+        })
+    return rows
+
+
 def survey_gap(frame, params):
     outline, selected = read_polygon(params.get("points"), frame.shape)
     covered = frame.valid & selected
     missing = selected & ~frame.valid
     pick = value_range(params.get("reliable_margin_mm", 1.0), "Required measured edge distance (mm)", 0, 1000)
+    minimum = integer(params.get("minimum_whole_rows", 2), "Required whole missed rows", 1, 2400)
+    ranking = member(params.get("gap_rank", "unmeasured"), ("unmeasured", "whole_rows"), "Gap ranking")
     scale = frame.metadata.mm_per_pixel
     distance = np.where(covered, distance_to_invalid(covered, scale), np.nan)
     core = covered & (distance >= pick)
     labelled, count = label(missing)
     holes = summaries(labelled, np.zeros(frame.shape), scale, minimum=3)
     periphery = selected & ~binary_erosion(selected)
+    listed = [row["patch"] for row in holes]
+    y, x = np.nonzero(selected)
+    bounds = (int(x.min()), int(y.min()), int(x.max()), int(y.max()))
+    candidates = gap_rows(labelled, scale, bounds, listed)
+    for row in candidates:
+        row["meets_minimum"] = bool(row["whole_rows"] >= minimum)
+    if ranking == "unmeasured":
+        order = sorted(candidates, key=lambda row: (-row["unmeasured_pixels"], -row["whole_rows"], row["patch"]))
+    else:
+        order = sorted(candidates, key=lambda row: (-row["whole_rows"], -row["unmeasured_pixels"], row["patch"]))
+    considered = order[0] if order else None
+    adopted = considered if considered and considered["whole_rows"] >= minimum else None
+    guidance = None
+    if adopted:
+        columns = adopted["whole_row_columns"]
+        guidance = {
+            "spans": [[row, columns[0], columns[1]] for row in adopted["original_rows"]],
+            "anchor": [columns[0], adopted["original_rows"][0]],
+            "grid": list(frame.shape), "scale_mm": scale,
+            "gap": adopted["patch"], "annotation": outline.tolist(),
+        }
+    selected_gap = labelled == adopted["patch"] if adopted else np.zeros(frame.shape, dtype=bool)
     return {
         "title": "Original coverage gaps",
         "annotation": outline.tolist(),
@@ -189,7 +240,25 @@ def survey_gap(frame, params):
             "selected_pixels": int(selected.sum()), "unmeasured_pixels": int(missing.sum()),
             "missing_regions": int(count), "missing_mm2": rounded(area_mm2(missing.sum(), scale), 4),
             "reliable_interior_pixels": int(core.sum()), "missing_boundary_pixels": int(np.count_nonzero(periphery & missing)),
+            "whole_rows_available": sum(row["whole_rows"] for row in candidates),
+            "required_whole_rows": int(minimum), "adopted_rows": bool(adopted),
         },
         "gaps": holes,
-        "legend": "Distance in millimetres to the nearest unmeasured or out-of-area pixel centre.",
-    }, {"main": distance, "support": covered, "gaps": missing, "selection": core}
+        "gap_ledger": candidates,
+        "ranking": ranking,
+        "considered_gap": considered["patch"] if considered else None,
+        "adopted_gap": adopted["patch"] if adopted else None,
+        "adopted_whole_rows": adopted["whole_rows"] if adopted else 0,
+        "whole_row_columns": adopted["whole_row_columns"] if adopted else None,
+        "geometry": guidance["spans"] if guidance else [],
+        "guidance": guidance,
+        "decision": {
+            "usable": adopted is not None,
+            "reason": (
+                "The adopted gap has %d wholly missed original rows; the required minimum is %d." % (adopted["whole_rows"], minimum)
+                if adopted else
+                "No listed gap region reaches the required %d wholly missed original rows." % minimum
+            ),
+        },
+        "legend": "Distance in millimetres to the nearest unmeasured or out-of-area pixel centre. A whole missed row runs unmeasured from the leftmost to the rightmost selected column and stays inside one listed gap region. The ranking chooses which listed gap is examined; a gap is adopted only when its whole-row count meets the required minimum.",
+    }, {"main": distance, "support": covered, "gaps": missing, "selection": core, "adopted": selected_gap}

@@ -44,7 +44,12 @@ def survey_frames():
     rows=[]
     for index,name in enumerate(names):
         native=np.ones((HEIGHT,WIDTH),dtype=bool)
-        if index in (1,3):
+        if index==0:
+            # The original scan missed a whole-width sweep row across the plate and a
+            # wider drop-out of greater pixel area that never reaches either plate edge.
+            native[151:159,27:441]=False
+            native[196:222,40:401]=False
+        if index==3:
             native[152:159,224:230]=False
         metadata=Scene.read({"name":name,"captured_at":(at+timedelta(minutes=5*index)).isoformat(),
             "orientation":"upright","light_mode":"reflected","instrument":"Synthetic optical film bench",

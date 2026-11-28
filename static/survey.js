@@ -15,6 +15,8 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  gap_rank:"Gap ranking", minimum_whole_rows:"Required whole missed rows",
+  reliable_margin_mm:"Required measured edge distance (mm)",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -254,7 +256,8 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"],
+    palette:Object.keys(palettes), gap_rank:["unmeasured","whole_rows"]};
   const entry = options[key] ? make("select") : make("input");
   if (options[key]) entry.append(...options[key].map(value => option(value,value)));
   if (typeof initial === "number") {
@@ -288,6 +291,7 @@ function updateFields() {
     "film-patches":{points:[[45,58],[426,58],[426,225],[45,225]]},
     "film-tint-row":{points:[[40,102],[420,102]]},
     "patch-repeat":{points:[[66,75],[135,120],[135,151],[66,151]]},
+    support:{points:[[27,37],[440,37],[440,252],[27,252]]},
   };
   element("advanced").placeholder = JSON.stringify(examples[operation()] || {});
   configureControlPatches(state.current?.measurement.synthetic && examples[operation()]);
@@ -335,18 +339,24 @@ function configureControlPatches(example) {
 }
 
 function updateSavedPatchField() {
-  const active = operation() === "patch-repeat";
+  const active = ["patch-repeat","film-footprint"].includes(operation());
   const field = element("saved-patch-field");
   field.hidden = !active;
   if (!active) return;
+  const allowed = operation() === "film-footprint"
+    ? state.results.filter(item => item.operation === "support" && item.report.adopted_gap && item.report.guidance)
+    : state.results.filter(item => item.operation === "film-patches" && item.report.guidance);
+  element("saved-patch-label").textContent = operation() === "film-footprint" ? "Saved coverage gap" : "Saved contact patch";
   const select = element("saved-patch");
   const previous = select.value;
-  const available = state.results.filter(item => item.operation === "film-patches" && item.report.guidance);
-  select.replaceChildren(option("", "Use the current outline"), ...available.map(item => {
-    const anchor = item.report.guidance.anchor;
-    return option(item.id, item.report.captures[0].name + " · native position " + anchor.join(", "));
+  select.replaceChildren(option("", "Use the current outline"), ...allowed.map(item => {
+    const guide = item.report.guidance;
+    const anchor = guide.anchor;
+    const detail = guide.gap === undefined ? "native position " + anchor.join(", ")
+      : "gap " + guide.gap + " · " + guide.spans.length + " whole rows, columns " + anchor[0] + "–" + guide.spans[0][2];
+    return option(item.id, item.report.captures[0].name + " · " + detail);
   }));
-  if (available.some(item => item.id === previous)) select.value = previous;
+  if (allowed.some(item => item.id === previous)) select.value = previous;
 }
 
 function useSavedPatch(params) {
@@ -356,10 +366,10 @@ function useSavedPatch(params) {
   const source = state.captures.find(capture => capture.id === item?.captures[0]);
   const patch = item?.report.guidance;
   const current = state.current;
-  if (!source || !patch || patch.grid[0] !== current.height || patch.grid[1] !== current.width
+  if (!item || !source || !patch || patch.grid[0] !== current.height || patch.grid[1] !== current.width
       || Math.abs(source.measurement.mm_per_pixel/current.measurement.mm_per_pixel-1) > .005
       || source.measurement.orientation !== current.measurement.orientation) {
-    throw new Error("Choose a film repeat on the same grid, pixel spacing and orientation.");
+    throw new Error("Choose a saved finding on the same grid, pixel spacing and orientation.");
   }
   params.film_patch = patch;
 }
@@ -391,7 +401,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing === "point") [params.x,params.y] = state.points[0];
     else if (tool.drawing !== "none") params.points = state.points;
   }
-  if (operation() === "patch-repeat") useSavedPatch(params);
+  if (["patch-repeat","film-footprint"].includes(operation())) useSavedPatch(params);
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {

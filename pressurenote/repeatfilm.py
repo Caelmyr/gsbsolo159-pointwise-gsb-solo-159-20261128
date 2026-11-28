@@ -3,7 +3,7 @@ import numpy as np
 
 from .cover import share
 from .film import red_cutoff,red_signal
-from .spatial import read_polygon
+from .spatial import polygon_mask,read_polygon
 from .values import InputError,integer,mapping,rounded,sequence,value_range
 
 
@@ -47,18 +47,54 @@ def repeat_patch_check(frame,params):
     },{"main":np.where(known,score,np.nan),"support":known,"selection":stain,"uncertain":target&~frame.valid}
 
 
-def film_footprint(frame,params):
-    vertices,area=read_polygon(params.get("points"),frame.shape)
+def footprint_check(frame,params):
+    """Read original red only inside the stored missed rows and their own columns."""
+    reference=params.get("film_patch")
+    selected=np.zeros(frame.shape,dtype=bool)
+    if reference is not None:
+        reference=mapping(reference,"Saved film patch")
+        if reference.get("grid")!=list(frame.shape):
+            raise InputError("Choose film images already on the same original detector grid.")
+        scale=value_range(reference.get("scale_mm"),"Saved film pixel spacing",.001,10)
+        if abs(scale/frame.metadata.mm_per_pixel-1)>.005:
+            raise InputError("Use the same millimetres per pixel as the saved film patch.")
+        h,w=frame.shape
+        for span in sequence(reference.get("spans"),"Saved original rows",1,35000):
+            y,a,b=sequence(span,"Original span",3,3)
+            y=integer(y,"Original film row",0,h-1)
+            a=integer(a,"Original start column",0,w-1)
+            b=integer(b,"Original end column",a,w-1)
+            selected[y,a:b+1]=True
+    outline,region=read_polygon(params.get("points"),frame.shape)
+    target=region
+    if reference is not None:
+        # Reuse the original full drawn outline; a newly drawn polygon is ignored so the
+        # saved gap's own columns decide where red can count.
+        if not reference.get("annotation"):
+            raise InputError("Choose a saved coverage finding with its original outline.")
+        outline=np.asarray(reference["annotation"],dtype=float)
+        target=selected&polygon_mask(outline,frame.shape)
+        if not selected.any():
+            raise InputError("Choose a saved finding with adopted missed original rows.")
     score=red_signal(frame)
-    visible=area&frame.valid
+    visible=target&frame.valid
     red=visible&(score>=red_cutoff(params))
+    recovered=bool((red&selected).any())
     measurement=frame.metadata.mm_per_pixel
-    return {
-        "title":"Observed contact-film footprint","annotation":vertices.tolist(),
+    report={
+        "title":"Observed contact-film footprint","annotation":outline.tolist(),
         "statistics":{"observed_pixels":int(visible.sum()),"red_pixels":int(red.sum()),
-                      "area_mm2":rounded(red.sum()*measurement**2,6),"observed_fraction":share(visible.sum(),area.sum())},
+                      "area_mm2":rounded(red.sum()*measurement**2,6),"observed_fraction":share(visible.sum(),target.sum())},
         "legend":"Reports projected observed red area in original film pixels.",
-    },{"main":np.where(visible,score,np.nan),"support":visible,"selection":red,"uncertain":area&~frame.valid}
+    }
+    if reference is not None:
+        report["statistics"]["saved_whole_rows"]=int(np.count_nonzero(selected.any(axis=1)))
+        report["statistics"]["red_recovered_in_missed_rows"]=recovered
+        report["legend"]="Reports projected observed red area in original film pixels. Only the saved coverage finding's missed rows and their original columns are read."
+        report["decision"]={"usable":recovered,
+                            "reason":"Observed red inside the stored missed rows and columns." if recovered
+                            else "No measured red in the stored missed rows and columns."}
+    return report,{"main":np.where(visible,score,np.nan),"support":visible,"selection":red,"uncertain":target&~frame.valid}
 
 
 def repeat_red(first,second,params):
