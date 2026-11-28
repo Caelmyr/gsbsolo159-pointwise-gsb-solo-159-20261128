@@ -48,7 +48,7 @@ TOOLS = OrderedDict([
     ("film-stock", Operation("Unstained stock reference", "Film stock", 1, 1, "polygon", repeatfilm.unstained_stock,
                               {"red_floor":.3}, "selection", "relative red")),
     ("rim-contamination", Operation("Contact-film rim contamination", "Film stock", 1, 1, "polygon", coupon.edge_contamination,
-                                     {"red_floor":.3,"rim_px":2}, "selection", "pixels")),
+                                     {"red_floor":.3,"rim_px":2,"edge_choice":"seep_columns","minimum_edge_columns":3}, "selection", "pixels")),
     ("pale-islands", Operation("Pale islands within a contact print", "Film stock", 1, 1, "polygon", coupon.pale_clusters,
                                 {"red_floor":.3,"edge_px":2,"minimum_pixels":4}, "selection", "pixels")),
     ("collar-shade", Operation("Film collar illumination", "Film stock", 1, 1, "polygon", coupon.collar_shade,
@@ -146,6 +146,38 @@ def known_operation(name):
     return TOOLS[name]
 
 
+def resolve_rim_edge(store, handle, params):
+    finding_id = record_id(params.get("rim_finding"), "result")
+    result = store.find_result(finding_id)
+    if result.workspace_id != handle.workspace_id:
+        raise InputError("Choose a rim finding from the active survey.")
+    if result.operation != "rim-contamination":
+        raise InputError("Choose a saved Contact-film rim contamination finding.")
+    if result.captures != [handle.id]:
+        raise InputError("Choose a rim finding archived for this same original image.")
+    ledger = {entry["edge"]: entry for entry in result.report.get("edge_ledger", [])}
+    adopted = result.report.get("statistics", {}).get("adopted_edge")
+    if not adopted or adopted not in ledger:
+        raise InputError("The chosen rim finding archived no adopted cut edge.")
+    entry = ledger[adopted]
+    columns = result.report.get("adopted_edge_columns")
+    if not isinstance(columns, list) or not columns:
+        raise InputError("The chosen rim finding archived no edge-seep original columns.")
+    height, width = store.load_frame(handle).shape
+    if not all(isinstance(x, int) and 0 <= x < width for x in columns):
+        raise InputError("The archived rim edge columns lie outside this image grid.")
+    for key in ("outer_row", "inner_row"):
+        if not isinstance(entry[key], int) or not 0 <= entry[key] < height:
+            raise InputError("The archived rim edge rows lie outside this image grid.")
+    return {
+        "edge": adopted,
+        "outer_row": entry["outer_row"],
+        "inner_row": entry["inner_row"],
+        "columns": columns,
+        "finding_id": result.id,
+    }
+
+
 def compute(store, workspace_id, operation, capture_ids, parameters):
     tool = known_operation(operation)
     frame_ids = [
@@ -158,6 +190,8 @@ def compute(store, workspace_id, operation, capture_ids, parameters):
     frames = [store.load_frame(handle) for handle in handles]
     options = dict(tool.defaults)
     options.update(mapping(parameters, "Measurement parameters"))
+    if operation == "tone" and options.get("rim_finding"):
+        options["rim_edge"] = resolve_rim_edge(store, handles[0], options)
     if tool.maximum > 2:
         report, arrays = tool.handler(frames, options)
     else:

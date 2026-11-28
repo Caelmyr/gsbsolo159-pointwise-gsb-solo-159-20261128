@@ -15,6 +15,15 @@ const labels = {
   footprint_px:"Search footprint (px)", minimum_pixels:"Minimum pixels", reference_area_mm2:"Known area (mm²)",
   magenta_floor:"Copper tone colour cue", cyan_floor:"Cyan contrast", threshold_margin:"Cue ambiguity",
   minimum_clearance_mm:"Minimum image margin (mm)", maximum_blue_trace_cue:"Maximum blue trace cue",
+  edge_choice:"Edge adoption rule", minimum_edge_columns:"Minimum edge-seep columns",
+  adopted_edge:"Adopted cut edge", adopted_edge_seep_columns:"Adopted edge-seep columns",
+  rim_finding_edge:"Archived rim edge", rim_display_upper:"Display upper limit",
+  rim_outer_row_checked:"Outer row checked", rim_seep_columns_checked:"Seep columns with original value",
+  rim_seep_columns_unmeasured:"Seep columns missing original value", rim_display_clipped_sites:"Clipped-bright seep sites",
+};
+const optionTitles = {
+  red_totals:"Old two-row red mark total larger",
+  seep_columns:"Edge-seep original columns more",
 };
 const palettes = {
   relief:"linear-gradient(90deg,#1a2632,#315856,#769071,#d2bd83,#fcf0ca)",
@@ -254,9 +263,9 @@ async function listSpots() {
 }
 function configureField(key, initial) {
   const label = make("label", itemLabel(key), "field");
-  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes)};
+  const options = {descriptor:["blue_trace","copper_tone","shade"], model:["translation","rigid","affine"], palette:Object.keys(palettes), edge_choice:["red_totals","seep_columns"]};
   const entry = options[key] ? make("select") : make("input");
-  if (options[key]) entry.append(...options[key].map(value => option(value,value)));
+  if (options[key]) entry.append(...options[key].map(value => option(value, optionTitles[value] || value)));
   if (typeof initial === "number") {
     entry.type = "number";
     entry.step = "any";
@@ -280,6 +289,7 @@ function updateFields() {
   element("parameter-fields").replaceChildren(...Object.entries(tool.defaults).map(([field, value]) => configureField(field,value)));
   element("advanced").value = "";
   updateSavedPatchField();
+  updateSavedRimField();
   const examples = {
     overlap: {tiles:[{x:0,y:0},{x:25,y:3}]},
     classify:{training:[{land:"blue_trace",points:[[36,58],[52,58],[52,74],[36,74]]},
@@ -364,6 +374,29 @@ function useSavedPatch(params) {
   params.film_patch = patch;
 }
 
+function updateSavedRimField() {
+  const active = operation() === "tone";
+  const field = element("saved-rim-field");
+  field.hidden = !active;
+  if (!active) return;
+  const select = element("saved-rim");
+  const previous = select.value;
+  const currentId = state.current?.id;
+  const available = state.results.filter(item =>
+    item.operation === "rim-contamination" && item.captures?.[0] === currentId
+    && item.report.statistics?.adopted_edge
+    && (item.report.adopted_edge_columns || []).length);
+  select.replaceChildren(
+    option("", "Whole-image clipping only"),
+    ...available.map(item => {
+      const edge = item.report.statistics.adopted_edge;
+      const columns = item.report.adopted_edge_columns.length;
+      return option(item.id, edge + " cut edge · " + columns + " seep columns");
+    })
+  );
+  if (available.some(item => item.id === previous)) select.value = previous;
+}
+
 function inputForMeasurement(save) {
   const selected = state.current;
   const tool = op();
@@ -392,6 +425,7 @@ function inputForMeasurement(save) {
     else if (tool.drawing !== "none") params.points = state.points;
   }
   if (operation() === "patch-repeat") useSavedPatch(params);
+  if (operation() === "tone" && element("saved-rim")?.value) params.rim_finding = element("saved-rim").value;
   return { operation:operation(), captures, params, save };
 }
 function metrics(target, statistics) {
@@ -431,6 +465,10 @@ function profileChart(item) {
 function reportData(target, report) {
   const result = [];
   if (report.legend) result.push(make("p",report.legend));
+  if (report.rim_display_caution) {
+    const caution = make("p", report.rim_display_caution, "rim-caution");
+    result.push(caution);
+  }
   if (report.decision?.reason) result.push(make("p",report.decision.reason));
   if (report.profile) {
     const profile = profileChart(report.profile);

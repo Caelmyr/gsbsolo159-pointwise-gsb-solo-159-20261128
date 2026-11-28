@@ -194,10 +194,36 @@ def histogram_review(frame, params):
         {"minimum": float(lo), "maximum": float(hi), "pixels": int(count)}
         for lo, hi, count in zip(edges[:-1], edges[1:], hist, strict=True)
     ]
+    statistics = interval.payload()
+    rim_caution = None
+    rim_edge = params.get("rim_edge")
+    if rim_edge is not None:
+        height, width = frame.shape
+        outer = int(rim_edge["outer_row"])
+        columns = [int(x) for x in rim_edge["columns"]]
+        if not 0 <= outer < height or any(not 0 <= x < width for x in columns):
+            raise InputError("The archived rim edge lies outside this image grid.")
+        measured = [x for x in columns if valid[outer, x]]
+        clipped = [x for x in measured if data[outer, x] > interval.high]
+        statistics.update({
+            "rim_finding_edge": rim_edge["edge"],
+            "rim_display_upper": rounded(interval.high),
+            "rim_outer_row_checked": outer,
+            "rim_seep_columns_checked": len(measured),
+            "rim_seep_columns_unmeasured": len(columns) - len(measured),
+            "rim_display_clipped_sites": len(clipped),
+        })
+        if clipped:
+            rim_caution = (
+                f"{rim_edge['edge'].capitalize()} edge: {len(clipped)} archived edge-seep "
+                f"original column(s) are clipped bright above the display upper limit on the outer row; "
+                "this edge has a display site that cannot be fully seen."
+            )
     return {
         "title": "Image tone clipping",
-        "statistics": interval.payload(),
+        "statistics": statistics,
         "distribution": values,
         "palette": params.get("palette", "relief"),
+        "rim_display_caution": rim_caution,
         "legend": "The display interval is separate from original optical luminance.",
     }, {"main": data, "support": valid, "cold": lower, "warm": upper}

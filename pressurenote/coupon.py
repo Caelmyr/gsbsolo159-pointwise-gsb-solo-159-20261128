@@ -6,7 +6,26 @@ from .colour import luminance_from_frame
 from .cover import share,summaries
 from .film import red_cutoff,red_signal
 from .spatial import read_polygon
-from .values import integer,rounded,value_range
+from .values import InputError,integer,member,rounded,value_range
+
+
+def _cut_edge(name, outer_y, inner_y, rim, seen, red):
+    columns = np.flatnonzero(rim[outer_y] | rim[inner_y])
+    pair_rows = (outer_y,) if outer_y == inner_y else (outer_y, inner_y)
+    seep_columns = [
+        int(x) for x in columns
+        if all(seen[y, x] and red[y, x] for y in pair_rows)
+    ]
+    return {
+        "edge": name,
+        "outer_row": int(outer_y),
+        "inner_row": int(inner_y),
+        "measured_pixels": int(seen[outer_y].sum() + seen[inner_y].sum()),
+        "red_mark_pixels": int(red[outer_y].sum() + red[inner_y].sum()),
+        "edge_seep_columns": len(seep_columns),
+        "passes_column_floor": False,
+        "seep_columns": seep_columns,
+    }
 
 
 def edge_contamination(frame,params):
@@ -21,12 +40,41 @@ def edge_contamination(frame,params):
         measured=int(seen[y].sum())
         rows.append({"original_row":int(y),"expected_pixels":int(rim[y].sum()),
                      "measured_pixels":measured,"red_mark_pixels":int(red[y].sum())})
+    occupied=np.flatnonzero(rim.any(axis=1))
+    if len(occupied)<2:
+        raise InputError("Draw an area covering at least two original rows so both film cut edges can be inspected.")
+    top_rows=occupied[:depth]
+    bottom_rows=occupied[-depth:]
+    if np.intersect1d(top_rows,bottom_rows).size:
+        raise InputError("Draw an area tall enough to keep separate top and bottom two-pixel cut edges.")
+    inner_step=min(1,depth-1)
+    ledger=[
+        _cut_edge("top",int(top_rows[0]),int(top_rows[inner_step]),rim,seen,red),
+        _cut_edge("bottom",int(bottom_rows[-1]),int(bottom_rows[-1-inner_step]),rim,seen,red),
+    ]
+    minimum=integer(params.get("minimum_edge_columns",3),"Minimum edge-seep columns",1,10000)
+    mode=member(params.get("edge_choice","seep_columns"),
+                ("red_totals","seep_columns"),"Edge adoption rule")
+    for record in ledger:
+        record["passes_column_floor"]=record["edge_seep_columns"]>=minimum
+    eligible=[record for record in ledger if record["passes_column_floor"]]
+    ranking="red_mark_pixels" if mode=="red_totals" else "edge_seep_columns"
+    adopted=max(eligible,key=lambda record:record[ranking],default=None) if eligible else None
+    adopted_columns=adopted["seep_columns"] if adopted is not None else []
+    selection=np.zeros(frame.shape,dtype=bool)
+    if adopted is not None:
+        for y in {adopted["outer_row"],adopted["inner_row"]}:
+            selection[y,adopted_columns]=True
     return {
         "title":"Contact-film rim contamination","annotation":vertices.tolist(),
         "statistics":{"rim_original_pixels":int(seen.sum()),"rim_expected_pixels":int(rim.sum()),
-                      "red_on_rim":int(red.sum())},"rows":rows,
-        "legend":"Displays measured red marks next to a cut edge of the original film.",
-    },{"main":np.where(seen,signal,np.nan),"support":seen,"selection":red,"uncertain":rim&~frame.valid}
+                      "red_on_rim":int(red.sum()),"edge_choice":mode,
+                      "minimum_edge_columns":minimum,
+                      "adopted_edge":adopted["edge"] if adopted is not None else None,
+                      "adopted_edge_seep_columns":len(adopted_columns)},
+        "rows":rows,"edge_ledger":ledger,"adopted_edge_columns":adopted_columns,
+        "legend":"Two-pixel cut-edge band: an edge-seep original column needs measured red originals on both the outer and inner rows. Only the adopted edge and its original columns are archived.",
+    },{"main":np.where(seen,signal,np.nan),"support":seen,"selection":selection,"uncertain":rim&~frame.valid}
 
 
 def pale_clusters(frame,params):
